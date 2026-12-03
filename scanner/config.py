@@ -157,7 +157,7 @@ class Config:
             except (TypeError, ValueError):
                 raise ValueError("رقم المنفذ غير صحيح.")
             if not 1024 <= port <= 65535:
-                raise ValueError("المنفذ لازم يكون بين 1024 و 65535.")
+                raise ValueError("يجب أن يكون المنفذ بين 1024 و65535.")
             new["port"] = port
         if "autostart" in raw:
             new["autostart"] = bool(raw["autostart"])

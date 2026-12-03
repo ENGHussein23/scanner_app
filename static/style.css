@@ -282,3 +282,26 @@ body.modal-open { overflow: hidden; }
 .toast.ok { background: var(--syr-green); }
 .toast bdi { unicode-bidi: isolate; }
 @media (prefers-reduced-motion: reduce) { .pbtn, .drag-handle, .page { transition: none; } }
+
+/* ---------------------------------------------------------------- الأخطاء (للمستخدم + للدعم الفني) */
+.errbox { text-align: start; }
+.err-head { display: flex; align-items: center; gap: 10px; }
+.err-icon { flex: none; width: 24px; height: 24px; border-radius: 50%; display: inline-grid; place-items: center; background: var(--err); color: #fff; font-weight: 800; font-size: .95rem; }
+.err-title { color: var(--err); font-size: 1.05rem; }
+.err-close { margin-inline-start: auto; appearance: none; border: 0; background: transparent; color: var(--muted); font-size: 1.5rem; line-height: 1; cursor: pointer; padding: 0 6px; }
+.err-msg { margin: 8px 0 0; line-height: 1.7; white-space: pre-line; }
+.err-toggle { appearance: none; display: inline-flex; align-items: center; gap: 6px; margin-top: 10px; padding: 4px 0; border: 0; background: transparent; color: var(--muted); font: inherit; font-size: .9rem; cursor: pointer; }
+.err-toggle:hover { color: var(--text); }
+.err-toggle:focus-visible { outline: 3px solid color-mix(in srgb, var(--accent) 45%, transparent); outline-offset: 2px; border-radius: 6px; }
+.err-chevron { display: inline-flex; transition: transform .2s ease; }
+.errbox.open .err-chevron { transform: rotate(180deg); }
+.err-details { margin-top: 8px; padding: 12px; border-radius: 10px; border: 1px dashed color-mix(in srgb, var(--err) 45%, var(--line)); background: color-mix(in srgb, var(--card) 92%, var(--text)); font-size: .88rem; }
+.err-grid { display: grid; grid-template-columns: max-content 1fr; gap: 6px 14px; margin: 0 0 10px; }
+.err-grid dt { color: var(--muted); }
+.err-grid dd { margin: 0; overflow-wrap: anywhere; font-weight: 600; }
+.err-sub { margin: 10px 0 4px; color: var(--muted); font-weight: 700; }
+.err-pre { margin: 0 0 10px; padding: 10px; max-height: 220px; overflow: auto; border-radius: 8px; background: color-mix(in srgb, var(--bg) 70%, var(--card)); border: 1px solid var(--line); font: .8rem/1.5 ui-monospace, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+.err-panel { position: fixed; z-index: 40; inset-inline: 16px; bottom: 90px; max-width: 560px; margin-inline: auto; padding: 14px 16px; border-radius: 12px; border: 1px solid color-mix(in srgb, var(--err) 50%, var(--line)); background: var(--card); color: var(--text); box-shadow: 0 8px 30px rgba(0, 0, 0, .3); max-height: 70vh; overflow: auto; }
+.err-panel[hidden] { display: none; }
+.status .errbox { margin-top: 8px; }
+.status[data-stage="error"] .status-line { font-weight: 700; color: var(--err); }

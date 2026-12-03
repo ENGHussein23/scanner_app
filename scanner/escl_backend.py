@@ -80,12 +80,12 @@ class EsclBackend(Backend):
         try:
             import requests  # noqa: F401
         except ImportError:
-            return False, "مكتبة requests مو مثبتة (pip install requests)"
+            return False, "مكتبة requests غير مثبتة (pip install requests)"
         try:
             import zeroconf  # noqa: F401
         except ImportError:
             # Still usable: the user can type the scanner's IP by hand.
-            return True, "مكتبة zeroconf مو مثبتة، فالبحث التلقائي بالشبكة معطّل (اكتب عنوان الـ IP يدوياً)"
+            return True, "مكتبة zeroconf غير مثبتة، لذلك البحث التلقائي في الشبكة معطّل (أدخل عنوان IP يدوياً)"
         return True, ""
 
     # ---- discovery -----------------------------------------------------
@@ -226,16 +226,28 @@ class EsclBackend(Backend):
             caps_resp.raise_for_status()
             caps = ET.fromstring(caps_resp.content)
         except (requests.RequestException, ET.ParseError) as exc:
-            raise ScannerError(f"ما قدرت اتصل بالسكانر على الشبكة: {exc}")
+            raise ScannerError(
+                "تعذّر الاتصال بالماسح الضوئي عبر الشبكة. تحقق من تشغيله ومن اتصاله بالشبكة نفسها.",
+                code="ESCL_CONNECT_FAILED",
+                detail=f"GET {base}/ScannerCapabilities -> {type(exc).__name__}: {exc}",
+                http_status=getattr(getattr(exc, "response", None), "status_code", None),
+                backend="escl",
+            )
 
         if duplex and _first(caps, "AdfDuplexInputCaps") is None:
-            raise ScannerError("هاد السكانر ما بيدعم مسح الوجهين (duplex).")
+            raise ScannerError(
+                "هذا الماسح الضوئي لا يدعم المسح على الوجهين.", code="ESCL_NO_DUPLEX", backend="escl"
+            )
         input_caps = _first(caps, "AdfDuplexInputCaps" if duplex else "AdfSimplexInputCaps" if feeder else "PlatenInputCaps")
         if input_caps is None:
             if feeder and _first(caps, "Adf") is None:
-                raise ScannerError("هاد السكانر ما عنده تغذية تلقائية (feeder).", fatal=True)
+                raise ScannerError(
+                    "هذا الماسح الضوئي لا يحتوي على وحدة تغذية تلقائية.", fatal=True, code="ESCL_NO_FEEDER", backend="escl"
+                )
             if not feeder and _first(caps, "Platen") is None:
-                raise ScannerError("هاد السكانر ما عنده سطح زجاجي (flatbed).", fatal=True)
+                raise ScannerError(
+                    "هذا الماسح الضوئي لا يحتوي على سطح زجاجي.", fatal=True, code="ESCL_NO_FLATBED", backend="escl"
+                )
         width = _child_int(input_caps, "MaxWidth") or A4_300[0]
         height = _child_int(input_caps, "MaxHeight") or A4_300[1]
 
@@ -266,14 +278,37 @@ class EsclBackend(Backend):
                 headers={"Content-Type": "text/xml"}, timeout=15,
             )
         except requests.RequestException as exc:
-            raise ScannerError(f"فشل الاتصال بالسكانر: {exc}")
+            raise ScannerError(
+                "تعذّر إرسال أمر المسح إلى الماسح الضوئي. تحقق من الاتصال بالشبكة.",
+                code="ESCL_SEND_FAILED",
+                detail=f"POST {base}/ScanJobs -> {type(exc).__name__}: {exc}",
+                backend="escl",
+            )
         if resp.status_code == 503:
-            raise ScannerError("السكانر مشغول. استنى شوي وجرّب كمان مرة.", fatal=True)
+            raise ScannerError(
+                "الماسح الضوئي مشغول. انتظر قليلاً ثم أعد المحاولة.",
+                fatal=True,
+                code="ESCL_BUSY",
+                detail=f"POST {base}/ScanJobs -> HTTP 503",
+                http_status=503,
+                backend="escl",
+            )
         if resp.status_code not in (200, 201):
-            raise ScannerError(f"السكانر رفض الطلب (HTTP {resp.status_code}).")
+            raise ScannerError(
+                "رفض الماسح الضوئي طلب المسح.",
+                code="ESCL_REJECTED",
+                detail=f"POST {base}/ScanJobs -> HTTP {resp.status_code}",
+                http_status=resp.status_code,
+                backend="escl",
+            )
         location = resp.headers.get("Location")
         if not location:
-            raise ScannerError("السكانر ما رجّع رابط للمهمة.")
+            raise ScannerError(
+                "لم يُعد الماسح الضوئي معرّف مهمة المسح.",
+                code="ESCL_NO_LOCATION",
+                detail="The response to POST /ScanJobs has no Location header",
+                backend="escl",
+            )
         job_url = origin + urlparse(urljoin(base + "/ScanJobs/", location)).path
 
         page_no = 0
@@ -281,7 +316,7 @@ class EsclBackend(Backend):
             while True:
                 if cancel.is_set():
                     raise ScanCancelled()
-                status("scanning", f"جاري قراءة الصفحة {page_no + 1}…")
+                status("scanning", f"جارٍ قراءة الصفحة {page_no + 1}…")
                 data = self._next_document(session, job_url, cancel)
                 if data is None:
                     break
@@ -289,13 +324,23 @@ class EsclBackend(Backend):
                     with Image.open(io.BytesIO(data)) as im:
                         pil = im.copy()
                 except Exception:
-                    raise ScannerError("السكانر رجّع صورة مو مفهومة.")
+                    raise ScannerError(
+                        "أعاد الماسح الضوئي صورة غير صالحة.",
+                        code="ESCL_BAD_IMAGE",
+                        detail=f"{len(data)} bytes could not be decoded as an image",
+                        backend="escl",
+                    )
                 page_no += 1
                 yield ScanResult(pil, dpi)
                 if not feeder:
                     break  # flatbed = one sheet per job
         except requests.RequestException as exc:
-            raise ScannerError(f"انقطع الاتصال بالسكانر: {exc}")
+            raise ScannerError(
+                "انقطع الاتصال بالماسح الضوئي أثناء المسح.",
+                code="ESCL_CONNECTION_LOST",
+                detail=f"{type(exc).__name__}: {exc}",
+                backend="escl",
+            )
         finally:
             try:
                 session.delete(job_url, timeout=5)
@@ -316,5 +361,17 @@ class EsclBackend(Backend):
                 if cancel.wait(1.0):
                     raise ScanCancelled()
                 continue
-            raise ScannerError(f"السكانر رجّع خطأ (HTTP {resp.status_code}).")
-        raise ScannerError("السكانر ما جاوب بالوقت المناسب.")
+            raise ScannerError(
+                "أعاد الماسح الضوئي خطأً أثناء قراءة الصفحة.",
+                code="ESCL_NEXT_DOCUMENT_FAILED",
+                detail=f"GET {job_url}/NextDocument -> HTTP {resp.status_code}",
+                http_status=resp.status_code,
+                backend="escl",
+            )
+        raise ScannerError(
+            "لم يستجب الماسح الضوئي خلال المهلة المحددة.",
+            code="ESCL_TIMEOUT",
+            detail=f"GET {job_url}/NextDocument kept returning 503 for 40 attempts",
+            http_status=503,
+            backend="escl",
+        )

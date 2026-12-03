@@ -29,7 +29,7 @@ class FakeBackend(Backend):
     def scan(self, device, opts, cancel, status):
         self.used.append((device.name, opts))
         if device.name in self.broken:
-            raise ScannerError("هاد السكانر عطلان")
+            raise ScannerError("هذا الماسح الضوئي معطّل", code="TEST_BROKEN", detail="raw driver text")
         pages = 2 if opts.duplex else 1
         for _ in range(pages):
             yield ScanResult(Image.new("RGB", (80, 100), "white"), 100)
@@ -95,7 +95,9 @@ class DeviceApiTests(unittest.TestCase):
         while not job.finished:
             time.sleep(0.05)
         self.assertEqual(job.stage, "error")
-        self.assertIn("عطلان", job.error)
+        self.assertIn("معطّل", job.error)
+        self.assertEqual(job.error_info["code"], "TEST_BROKEN")
+        self.assertEqual(job.error_info["detail"], "raw driver text")
         self.assertEqual(self.escl.used, [])  # did NOT fall back to another scanner
 
     def test_unknown_device_id_is_rejected_with_a_clear_message(self):
@@ -105,6 +107,7 @@ class DeviceApiTests(unittest.TestCase):
             time.sleep(0.05)
         self.assertEqual(job.stage, "error")
         self.assertIn("تحديث", job.error)
+        self.assertEqual(job.error_info["code"], "DEVICE_NOT_IN_LIST")
 
     def test_duplex_is_passed_to_the_backend(self):
         devices, _ = self.manager.list_devices(None, threading.Event())
@@ -150,7 +153,7 @@ class DeviceApiOverHttp(unittest.TestCase):
         self.assertEqual(job["page_count"], 6)  # 3 sheets x 2 sides
         r = self.c.post("/api/scan", json={"dpi": 150, "source": "flatbed", "duplex": True})
         self.assertEqual(r.status_code, 400)
-        self.assertIn("feeder", r.get_json()["error"])
+        self.assertIn("التغذية التلقائية", r.get_json()["error"])
         for bad in ({"duplex": "yes"}, {"device": 5}, {"device": "x" * 200}):
             self.assertEqual(self.c.post("/api/scan", json={"dpi": 150, **bad}).status_code, 400, bad)
 

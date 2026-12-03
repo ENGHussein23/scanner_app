@@ -54,9 +54,9 @@ class TwainBackend(Backend):
         try:
             import twain  # noqa: F401
         except ImportError:
-            return False, "مكتبة pytwain مو مثبتة (اختيارية: pip install -r requirements-twain.txt)"
+            return False, "مكتبة pytwain غير مثبتة (اختيارية: pip install -r requirements-twain.txt)"
         except Exception as exc:  # DSM missing etc.
-            return False, f"TWAIN ما اشتغل: {exc}"
+            return False, f"تعذّر تشغيل TWAIN: {exc}"
         return True, ""
 
     def discover(self, cancel: threading.Event, host: Optional[str] = None) -> list[Device]:
@@ -80,7 +80,12 @@ class TwainBackend(Backend):
             try:
                 source = _call(manager, ("OpenSource", "open_source"), device.id)
             except Exception as exc:
-                raise ScannerError(f"ما قدرت افتح السكانر عبر TWAIN: {exc}")
+                raise ScannerError(
+                    "تعذّر فتح الماسح الضوئي عبر TWAIN.",
+                    code="TWAIN_OPEN_FAILED",
+                    detail=f"{type(exc).__name__}: {exc}",
+                    backend="twain",
+                )
 
             def cap(name, kind, value):
                 try:
@@ -100,25 +105,42 @@ class TwainBackend(Backend):
                 try:
                     _call(source, ("SetCapability", "set_capability"), twain.CAP_DUPLEXENABLED, twain.TWTY_BOOL, True)
                 except Exception:
-                    raise ScannerError("هاد السكانر ما بيدعم مسح الوجهين (duplex).")
+                    raise ScannerError(
+                        "هذا الماسح الضوئي لا يدعم المسح على الوجهين.", code="TWAIN_NO_DUPLEX", backend="twain"
+                    )
 
             try:
                 _call(source, ("RequestAcquire", "request_acquire"), 0, 0)  # no vendor dialog
             except Exception as exc:
-                raise ScannerError(f"السكانر رفض بدء المسح: {exc}")
+                raise ScannerError(
+                    "رفض الماسح الضوئي بدء عملية المسح.",
+                    code="TWAIN_ACQUIRE_REJECTED",
+                    detail=f"{type(exc).__name__}: {exc}",
+                    backend="twain",
+                )
 
             page_no = 1
             while True:
                 if cancel.is_set():
                     raise ScanCancelled()
-                status("scanning", f"جاري قراءة الصفحة {page_no}…")
+                status("scanning", f"جارٍ قراءة الصفحة {page_no}…")
                 try:
                     result = _call(source, ("XferImageNatively", "xfer_image_natively"))
                 except Exception as exc:
-                    raise ScannerError(f"فشلت قراءة الصفحة: {exc}")
+                    raise ScannerError(
+                        "تعذّرت قراءة الصفحة من الماسح الضوئي.",
+                        code="TWAIN_TRANSFER_FAILED",
+                        detail=f"{type(exc).__name__}: {exc}",
+                        backend="twain",
+                    )
                 if not result:
                     if page_no == 1 and feeder:
-                        raise ScannerError("ما في ورق بالـ feeder.", fatal=True)
+                        raise ScannerError(
+                            "لا توجد أوراق في وحدة التغذية التلقائية. ضع الأوراق ثم أعد المحاولة.",
+                            fatal=True,
+                            code="TWAIN_PAPER_EMPTY",
+                            backend="twain",
+                        )
                     break
                 handle, remaining = result
                 path = os.path.join(tmp, f"page{page_no}.bmp")

@@ -5,10 +5,25 @@
   async function api(method, url, body) {
     const opts = { method, headers: {} };
     if (body !== undefined) { opts.headers["Content-Type"] = "application/json"; opts.body = JSON.stringify(body); }
-    const res = await fetch(url, opts);
+    let res;
+    try {
+      res = await fetch(url, opts);
+    } catch (cause) {
+      const e = HomsErrors.makeError("تعذّر الاتصال بخدمة المسح. تأكد من أن البرنامج يعمل على هذا الجهاز.", {
+        code: "NETWORK_ERROR", status: 0, detail: String(cause),
+      });
+      e.request = { method, url };
+      throw e;
+    }
     let data = {};
     try { data = await res.json(); } catch (_) { /* not JSON */ }
-    if (!res.ok) throw new Error(data.error || `صار خطأ (${res.status})`);
+    if (!res.ok) {
+      const e = new Error(data.error || "حدث خطأ أثناء تنفيذ الطلب.");
+      e.status = res.status;
+      e.data = data;
+      e.request = { method, url };
+      throw e;
+    }
     return data;
   }
 
@@ -43,25 +58,25 @@
       fill(out.settings);
       const msg = $("#msg");
       msg.textContent = out.restart_needed
-        ? "انحفظت الإعدادات ✓ — غيّرت المنفذ، لازم تطلع من الخدمة (أيقونة الساعة ← خروج) وتشغّلها من جديد."
-        : "انحفظت الإعدادات ✓";
+        ? "تم حفظ الإعدادات ✓ — لقد غيّرت المنفذ، لذا يجب إغلاق الخدمة (أيقونة الساعة ← خروج) ثم تشغيلها من جديد."
+        : "تم حفظ الإعدادات ✓";
       msg.hidden = false;
-    } catch (err) { toast(err.message); } finally { btn.disabled = false; }
+    } catch (err) { HomsErrors.show(err); } finally { btn.disabled = false; }
   }
 
   async function diag() {
     const out = $("#diag"), btn = $("#diagBtn");
-    btn.disabled = true; out.hidden = false; out.textContent = "عم دوّر… (ممكن ياخد كم ثانية)";
+    btn.disabled = true; out.hidden = false; out.textContent = "جارٍ البحث… (قد يستغرق ذلك عدة ثوانٍ)";
     try {
       const host = encodeURIComponent($("#d-host").value.trim());
       const data = await api("GET", `/api/devices?host=${host}`);
-      const lines = [data.devices.length ? "الأجهزة اللي انلقت:" : "ما انلقى أي سكانر."];
-      for (const d of data.devices) lines.push(`  • ${d.name}  [${d.kind === "usb" ? "USB" : "شبكة"} / ${d.backend}]`);
+      const lines = [data.devices.length ? "الأجهزة التي تم العثور عليها:" : "لم يتم العثور على أي ماسح ضوئي."];
+      for (const d of data.devices) lines.push(`  • ${d.name}  [${d.kind === "usb" ? "USB" : "الشبكة"} / ${d.backend}]`);
       lines.push("", "طرق الاتصال:");
       for (const b of data.backends) lines.push(`  • ${b.name}: ${b.available ? "جاهز" : "غير متوفر"}${b.reason ? " — " + b.reason : ""}`);
       if (data.errors.length) lines.push("", "ملاحظات:", ...data.errors.map((e) => "  • " + e));
       out.textContent = lines.join("\n");
-    } catch (err) { out.textContent = err.message; } finally { btn.disabled = false; }
+    } catch (err) { out.hidden = true; HomsErrors.show(err); } finally { btn.disabled = false; }
   }
 
   async function init() {
@@ -71,7 +86,7 @@
       fill(await api("GET", "/api/settings"));
       const h = await api("GET", "/api/health");
       $("#version").textContent = "v" + h.version;
-    } catch (err) { toast(err.message); }
+    } catch (err) { HomsErrors.show(err); }
   }
   init();
 })();

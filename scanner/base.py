@@ -12,13 +12,31 @@ from PIL import Image
 class ScannerError(Exception):
     """A scanner problem we can explain to the user.
 
-    fatal=True means "don't try other scanners/backends, the user has to fix
-    something first" (no paper in the feeder, paper jam, scanner busy...).
+    message      -> short, simple Arabic (Modern Standard) explanation shown to the user.
+    fatal=True   -> "don't try other scanners/backends, the user has to fix
+                    something first" (no paper in the feeder, paper jam, scanner busy...).
+    code         -> stable machine-readable code (e.g. ESCL_BUSY) for IT support.
+    detail       -> the raw technical error (driver / HTTP / exception text) for IT support only.
+    http_status  -> HTTP status returned by a network scanner (503, 409...) when relevant.
+    backend      -> wia | twain | escl | demo (filled automatically by the job runner).
     """
 
-    def __init__(self, message: str, fatal: bool = False):
+    def __init__(
+        self,
+        message: str,
+        fatal: bool = False,
+        *,
+        code: Optional[str] = None,
+        detail: Optional[str] = None,
+        http_status: Optional[int] = None,
+        backend: Optional[str] = None,
+    ):
         super().__init__(message)
         self.fatal = fatal
+        self.code = code or "SCANNER_ERROR"
+        self.detail = detail
+        self.http_status = http_status
+        self.backend = backend
 
 
 class ScanCancelled(Exception):

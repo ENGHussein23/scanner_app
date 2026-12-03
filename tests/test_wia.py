@@ -180,7 +180,7 @@ class WiaTests(unittest.TestCase):
         with self.assertRaises(ScannerError) as ctx:
             self.scan(source="feeder")
         self.assertTrue(ctx.exception.fatal)
-        self.assertIn("feeder", str(ctx.exception))
+        self.assertIn("التغذية التلقائية", str(ctx.exception))
 
     def test_feeder_status_not_ready_is_fatal(self):
         self.install(Item([object()]))

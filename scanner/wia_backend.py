@@ -25,18 +25,28 @@ BITS = {"color": 24, "gray": 8, "bw": 1}
 HANDLING_FEEDER = 1
 HANDLING_FLATBED = 2
 HANDLING_DUPLEX = 4
-DUPLEX_ERROR = "هاد السكانر ما بيدعم مسح الوجهين (duplex)."
+DUPLEX_ERROR = "هذا الماسح الضوئي لا يدعم المسح على الوجهين."
 FEED_READY = 1
 
 # WIA error codes -> (message, fatal)
 PAPER_EMPTY = 0x80210003
 WIA_ERRORS = {
-    0x80210002: ("الورقة علقت بالسكانر (paper jam). طلّعها وجرّب كمان مرة.", True),
-    PAPER_EMPTY: ("ما في ورق بالـ feeder. حط الأوراق وجرّب كمان مرة.", True),
-    0x80210005: ("السكانر مطفي أو مو متصل. تأكد من الكابل والكهربا.", False),
-    0x80210006: ("السكانر مشغول بعملية ثانية. استنى شوي وجرّب.", True),
-    0x80210007: ("السكانر عم يسخّن. جرّب بعد ثواني.", True),
-    0x80210016: ("غطاء السكانر مفتوح. سكّره وجرّب كمان مرة.", True),
+    0x80210002: ("انحشرت ورقة داخل الماسح الضوئي. أخرج الورقة المحشورة ثم أعد المحاولة.", True),
+    PAPER_EMPTY: ("لا توجد أوراق في وحدة التغذية التلقائية. ضع الأوراق ثم أعد المحاولة.", True),
+    0x80210005: ("الماسح الضوئي مطفأ أو غير متصل. تحقق من الكبل ومن تشغيل الجهاز.", False),
+    0x80210006: ("الماسح الضوئي مشغول بعملية أخرى. انتظر قليلاً ثم أعد المحاولة.", True),
+    0x80210007: ("الماسح الضوئي قيد التهيئة. أعد المحاولة بعد ثوانٍ.", True),
+    0x80210016: ("غطاء الماسح الضوئي مفتوح. أغلقه ثم أعد المحاولة.", True),
+}
+
+# WIA code -> readable name for IT support (shown in the technical details only).
+WIA_CODE_NAMES = {
+    0x80210002: "WIA_ERROR_PAPER_JAM",
+    PAPER_EMPTY: "WIA_ERROR_PAPER_EMPTY",
+    0x80210005: "WIA_ERROR_OFFLINE",
+    0x80210006: "WIA_ERROR_BUSY",
+    0x80210007: "WIA_ERROR_WARMING_UP",
+    0x80210016: "WIA_ERROR_COVER_OPEN",
 }
 
 
@@ -61,10 +71,17 @@ def _code(exc) -> int:
 
 def _explain(exc, fallback: str) -> ScannerError:
     code = _code(exc)
+    detail = f"WIA 0x{code:08X}: {exc}"
     if code in WIA_ERRORS:
         msg, fatal = WIA_ERRORS[code]
-        return ScannerError(msg, fatal=fatal)
-    return ScannerError(f"{fallback} (WIA 0x{code:08X})")
+        name = WIA_CODE_NAMES.get(code, f"WIA_0x{code:08X}")
+        return ScannerError(msg, fatal=fatal, code=name, detail=detail, backend="wia")
+    return ScannerError(
+        fallback or "تعذّر إتمام عملية المسح.",
+        code=f"WIA_0x{code:08X}",
+        detail=detail,
+        backend="wia",
+    )
 
 
 def _get(props, name):
@@ -109,7 +126,7 @@ class WiaBackend(Backend):
             import pywintypes  # noqa: F401
             import win32com.client  # noqa: F401
         except ImportError:
-            return False, "مكتبة pywin32 مو مثبتة (pip install pywin32)"
+            return False, "مكتبة pywin32 غير مثبتة (pip install pywin32)"
         return True, ""
 
     # ---- discovery -----------------------------------------------------
@@ -145,11 +162,16 @@ class WiaBackend(Backend):
                 (i for i in self._scanner_infos(manager) if str(i.DeviceID) == device.id), None
             )
             if info is None:
-                raise ScannerError("السكانر انفصل أو ما عاد ظاهر. تأكد من الكابل.")
+                raise ScannerError(
+                    "انقطع اتصال الماسح الضوئي أو لم يعد ظاهراً. تحقق من الكبل ثم أعد المحاولة.",
+                    code="WIA_DEVICE_GONE",
+                    detail=f"DeviceID not found: {device.id}",
+                    backend="wia",
+                )
             try:
                 dev = info.Connect()
             except com_error as exc:
-                raise _explain(exc, "ما قدرت اتصل بالسكانر")
+                raise _explain(exc, "تعذّر الاتصال بالماسح الضوئي.")
 
             tmp = tempfile.mkdtemp(prefix="wia_")
             item = None
@@ -161,7 +183,7 @@ class WiaBackend(Backend):
                 while True:
                     if cancel.is_set():
                         raise ScanCancelled()
-                    status("scanning", f"جاري قراءة الصفحة {page_no}…")
+                    status("scanning", f"جارٍ قراءة الصفحة {page_no}…")
                     try:
                         image_file = item.Transfer(fmt)
                     except com_error as exc:
@@ -173,7 +195,7 @@ class WiaBackend(Backend):
                         if fmt == FORMAT_PNG and page_no == 1 and code not in WIA_ERRORS:
                             fmt = FORMAT_BMP  # driver can't do PNG, BMP always works
                             continue
-                        raise _explain(exc, "فشلت قراءة الصفحة")
+                        raise _explain(exc, "تعذّرت قراءة الصفحة من الماسح الضوئي.")
                     path = os.path.join(tmp, f"page{page_no}.img")
                     image_file.SaveFile(path)
                     with Image.open(path) as im:
@@ -194,17 +216,25 @@ class WiaBackend(Backend):
         if duplex:
             caps = _get(dev.Properties, "Document Handling Capabilities")
             if caps is not None and not int(caps) & HANDLING_DUPLEX:
-                raise ScannerError(DUPLEX_ERROR)
+                raise ScannerError(DUPLEX_ERROR, code="WIA_NO_DUPLEX", backend="wia")
             select |= HANDLING_DUPLEX
         ok = _set(dev.Properties, "Document Handling Select", select)
         if feeder:
             if not ok:
                 raise ScannerError(
-                    DUPLEX_ERROR if duplex else "هاد السكانر ما عنده تغذية تلقائية (feeder).", fatal=not duplex
+                    DUPLEX_ERROR if duplex else "هذا الماسح الضوئي لا يحتوي على وحدة تغذية تلقائية.",
+                    fatal=not duplex,
+                    code="WIA_NO_DUPLEX" if duplex else "WIA_NO_FEEDER",
+                    backend="wia",
                 )
             status = _get(dev.Properties, "Document Handling Status")
             if status is not None and not (int(status) & FEED_READY):
-                raise ScannerError("ما في ورق بالـ feeder. حط الأوراق وجرّب كمان مرة.", fatal=True)
+                raise ScannerError(
+                    "لا توجد أوراق في وحدة التغذية التلقائية. ضع الأوراق ثم أعد المحاولة.",
+                    fatal=True,
+                    code="WIA_ERROR_PAPER_EMPTY",
+                    backend="wia",
+                )
             # one sheet per Transfer, we loop. Duplex: 0 = "all pages", so the back side of each
             # sheet is not cut off; every Transfer then returns the next image (front, back, ...).
             _set(dev.Properties, "Pages", 0 if duplex else 1)

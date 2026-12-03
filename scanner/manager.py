@@ -80,17 +80,17 @@ class ScannerManager:
         """
         found_usb = False
         if mode in ("auto", "usb"):
-            status("searching", "عم دوّر على سكانر موصول بالـ USB…")
+            status("searching", "جارٍ البحث عن ماسح ضوئي متصل عبر USB…")
             usb = self._discover("usb", cancel, None, [])
             found_usb = bool(usb)
             yield from usb
         if mode in ("auto", "network"):
             if mode == "auto" and not found_usb:
-                status("searching", "ما لقيت سكانر عالـ USB — عم دوّر عالشبكة المحلية…")
+                status("searching", "لم يُعثر على ماسح ضوئي عبر USB — جارٍ البحث في الشبكة المحلية…")
             elif mode == "auto":
-                status("searching", "تعذّر الاتصال عالـ USB — عم جرّب الشبكة المحلية…")
+                status("searching", "تعذّر الاتصال عبر USB — جارٍ تجربة الشبكة المحلية…")
             else:
-                status("searching", "عم دوّر على سكانر بالشبكة المحلية…")
+                status("searching", "جارٍ البحث عن ماسح ضوئي في الشبكة المحلية…")
             yield from self._discover("network", cancel, host, [])
 
     def diagnose(self, host: Optional[str] = None) -> dict:

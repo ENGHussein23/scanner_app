@@ -14,7 +14,7 @@ class DemoBackend(Backend):
     kind = "usb"
 
     def discover(self, cancel: threading.Event, host: Optional[str] = None) -> list[Device]:
-        return [Device("demo", "demo-1", "سكانر تجريبي (Demo)", "usb")]
+        return [Device("demo", "demo-1", "ماسح ضوئي تجريبي (Demo)", "usb")]
 
     def scan(
         self, device: Device, opts: ScanOptions, cancel: threading.Event, status: StatusFn
@@ -24,7 +24,7 @@ class DemoBackend(Backend):
         sheets = 3 if opts.source == "feeder" else 1
         count = sheets * 2 if opts.duplex and opts.source == "feeder" else sheets  # 2 pages per sheet
         for n in range(1, count + 1):
-            status("scanning", f"جاري قراءة الصفحة {n}…")
+            status("scanning", f"جارٍ قراءة الصفحة {n}…")
             if cancel.wait(1.2):
                 raise ScanCancelled()
             yield ScanResult(self._page(n, width, height, opts.color), dpi)

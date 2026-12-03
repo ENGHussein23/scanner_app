@@ -117,7 +117,7 @@ class DemoFlow(ApiBase):
             if job["finished"]:
                 break
             time.sleep(0.1)
-        self.assertTrue(any("جاري قراءة الصفحة 2" in m for m in seen), seen)
+        self.assertTrue(any("جارٍ قراءة الصفحة 2" in m for m in seen), seen)
         self.assertTrue(any("تمت قراءة" in m for m in seen), seen)
 
     def test_second_scan_while_running_gets_409(self):
@@ -156,10 +156,10 @@ class DemoFlow(ApiBase):
 
     def test_devices_and_ui_files(self):
         data = self.c.get("/api/devices").get_json()
-        self.assertEqual([d["name"] for d in data["devices"]], ["سكانر تجريبي (Demo)"])
+        self.assertEqual([d["name"] for d in data["devices"]], ["ماسح ضوئي تجريبي (Demo)"])
         for path in ("/", "/static/app.js", "/static/style.css"):
             self.assertEqual(self.c.get(path).status_code, 200, path)
-        self.assertIn("سكان", self.c.get("/").get_data(as_text=True))
+        self.assertIn("المسح الضوئي", self.c.get("/").get_data(as_text=True))
 
 
 class RealBackendsOnLinux(ApiBase):
@@ -168,7 +168,9 @@ class RealBackendsOnLinux(ApiBase):
     def test_no_usb_backend_gives_clear_error(self):
         job = self.run_job(mode="usb")
         self.assertEqual(job["stage"], "error")
-        self.assertIn("ما لقيت أي سكانر", job["error"])
+        self.assertIn("لم يتم العثور على أي ماسح ضوئي", job["error"])
+        # technical details for the IT support are attached
+        self.assertEqual(job["error_info"]["code"], "NO_SCANNER_FOUND")
 
     def test_network_scan_through_manual_ip(self):
         mock = MockScanner()
@@ -186,8 +188,44 @@ class RealBackendsOnLinux(ApiBase):
         self.addCleanup(mock.stop)
         job = self.run_job(mode="network", host=f"127.0.0.1:{mock.port}", source="feeder")
         self.assertEqual(job["stage"], "error")
-        self.assertIn("feeder", job["error"])
+        self.assertIn("تغذية تلقائية", job["error"])
 
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class StructuredErrorTests(ApiBase):
+    """Errors are short Arabic messages for the user + technical details for the IT support."""
+
+    demo = True
+
+    def test_api_errors_carry_status_code_and_time(self):
+        r = self.c.get("/api/jobs/does-not-exist")
+        self.assertEqual(r.status_code, 404)
+        data = r.get_json()
+        self.assertEqual(data["status"], 404)
+        self.assertEqual(data["code"], "JOB_NOT_FOUND")
+        self.assertIn("غير موجودة", data["error"])
+        self.assertEqual(data["path"], "/api/jobs/does-not-exist")
+        self.assertTrue(data["time"])
+
+    def test_forbidden_origin_is_json_403_with_details(self):
+        r = self.c.get("/api/health", headers={"Origin": "https://evil.example"})
+        self.assertEqual(r.status_code, 403)
+        data = r.get_json()
+        self.assertEqual(data["code"], "FORBIDDEN_ORIGIN")
+        self.assertIn("evil.example", data["detail"])
+
+    def test_unknown_api_route_returns_json_404(self):
+        r = self.c.get("/api/nope")
+        self.assertEqual(r.status_code, 404)
+        self.assertEqual(r.get_json()["status"], 404)
+
+    def test_conflict_409_when_scan_already_running(self):
+        first = self.c.post("/api/scan", json={"source": "feeder", "dpi": 150}).get_json()["job_id"]
+        r = self.c.post("/api/scan", json={"source": "flatbed"})
+        self.assertEqual(r.status_code, 409)
+        self.assertEqual(r.get_json()["code"], "SCAN_IN_PROGRESS")
+        self.assertEqual(r.get_json()["job_id"], first)
+        self.c.post(f"/api/jobs/{first}/cancel")

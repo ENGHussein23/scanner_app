@@ -53,19 +53,28 @@
     let res;
     try {
       res = await fetch(url, opts);
-    } catch (_) {
-      throw new Error("انقطع الاتصال بالبرنامج. تأكد إنو نافذة البرنامج (الشاشة السودا) لسا شغّالة.");
+    } catch (cause) {
+      const err = HomsErrors.makeError(
+        "تعذّر الاتصال بخدمة المسح. تأكد من أن البرنامج يعمل على هذا الجهاز (نافذة الخدمة أو الأيقونة بجانب الساعة).",
+        { code: "NETWORK_ERROR", status: 0, detail: `${method} ${url} → ${cause}` }
+      );
+      err.request = { method, url };
+      throw err;
     }
     let data = {};
     try { data = await res.json(); } catch (_) { /* not JSON */ }
     if (!res.ok) {
-      const err = new Error(data.error || `صار خطأ (${res.status})`);
+      const err = new Error(data.error || "حدث خطأ أثناء تنفيذ الطلب.");
       err.status = res.status;
       err.data = data;
+      err.request = { method, url };
       throw err;
     }
     return data;
   }
+
+  // خطأ للمستخدم: «حدث خطأ» + شرح مبسّط، وسهم لتفاصيل الدعم الفني.
+  function showError(err) { HomsErrors.show(err); }
 
   let toastTimer = null;
   function toast(message, kind) {
@@ -141,8 +150,22 @@
     box.hidden = false;
     box.dataset.stage = job.stage;
     const msg = $("#statusMsg");
-    msg.textContent = job.error || job.message;
     box.querySelectorAll(".warn").forEach((n) => n.remove());
+    if (job.error) {
+      // للمستخدم: «حدث خطأ» + الشرح؛ وتفاصيل الدعم الفني خلف السهم.
+      msg.textContent = "حدث خطأ";
+      const key = `${job.id || ""}|${job.error}`;
+      if (box.dataset.errKey !== key || !box.querySelector(".errbox")) {
+        box.querySelectorAll(".errbox").forEach((n) => n.remove());
+        const info = job.info || HomsErrors.infoFromJob(job);
+        box.querySelector(".status-line").after(HomsErrors.render(info, { compact: true }));
+        box.dataset.errKey = key;
+      }
+    } else {
+      box.querySelectorAll(".errbox").forEach((n) => n.remove());
+      delete box.dataset.errKey;
+      msg.textContent = job.message;
+    }
     if (job.warning) {
       const w = document.createElement("span");
       w.className = "warn";
@@ -194,7 +217,7 @@
     const info = $("#deviceInfo");
     const refresh = $("#refreshDevices");
     refresh.disabled = true;
-    info.textContent = "عم دوّر على السكانرات (USB والشبكة)… ممكن ياخد كم ثانية.";
+    info.textContent = "جارٍ البحث عن الماسحات الضوئية (USB والشبكة)… قد يستغرق ذلك عدة ثوانٍ.";
     try {
       const host = encodeURIComponent($("#set-host").value.trim());
       const data = await api("GET", `/api/scanners?host=${host}`);
@@ -202,10 +225,11 @@
       renderDevices($("#set-device").value || savedDevice);
       saveSettings();
       info.textContent = data.devices.length
-        ? `لقيت ${data.devices.length === 1 ? "سكانر واحد" : data.devices.length + " سكانرات"}. اختار السكانر اللي بدك تسكان منو.`
-        : "ما لقيت أي سكانر. تأكد إنو شغّال وموصول، أو اكتب عنوان الـ IP بـ «إعدادات السكان» ثم اضغط «تحديث القائمة».";
+        ? `تم العثور على ${data.devices.length === 1 ? "ماسح ضوئي واحد" : data.devices.length === 2 ? "ماسحين ضوئيين" : data.devices.length + " ماسحات ضوئية"}. اختر الماسح الذي تريد المسح به.`
+        : "لم يتم العثور على أي ماسح ضوئي. تأكد من تشغيله وتوصيله، أو أدخل عنوان IP في «إعدادات المسح» ثم اضغط «تحديث القائمة».";
     } catch (err) {
-      info.textContent = err.message;
+      info.textContent = "تعذّر تحميل قائمة الماسحات الضوئية.";
+      showError(err);
     } finally {
       state.searching = false;
       refresh.disabled = false;
@@ -352,7 +376,7 @@
         const data = await api("POST", "/api/pages/restore", { ids });
         state.pages = data.pages;
         renderPages();
-      } catch (err) { toast(err.message); }
+      } catch (err) { showError(err); }
     };
     $("#undoBar").hidden = false;
     clearTimeout(undoTimer);
@@ -368,7 +392,7 @@
       ids.forEach((id) => state.deselected.delete(id));
       renderPages();
       showUndo(ids, ids.length === 1 ? `تم حذف الصفحة ${numbers[0]}` : `تم حذف ${pagesWord(ids.length)}`);
-    } catch (err) { toast(err.message); }
+    } catch (err) { showError(err); }
   }
 
   // ------------------------------------------------- drag to reorder pages
@@ -383,7 +407,7 @@
       const data = await api("POST", "/api/pages/reorder", { ids: state.pages.map((p) => p.id) });
       state.pages = data.pages;
     } catch (err) {
-      toast(err.message);
+      showError(err);
       try { await loadPages(); } catch (_) { /* ignore */ }
     }
   }
@@ -699,12 +723,12 @@
       const onSubmit = (e) => {
         e.preventDefault();
         const name = cleanName(input.value);
-        if (!name) { hint.textContent = "اكتب اسم للملف."; input.focus(); return; }
+        if (!name) { hint.textContent = "اكتب اسماً للملف."; input.focus(); return; }
         state.lastName = name;
         done(name);
       };
       const onInput = () => {
-        hint.textContent = ILLEGAL.test(input.value) ? "الرموز \\ / : * ? \" < > | ما بتنفع بأسماء الملفات، رح تنشال." : "";
+        hint.textContent = ILLEGAL.test(input.value) ? "الرموز \\ / : * ? \" < > | غير مسموح بها في أسماء الملفات وستُحذف تلقائياً." : "";
         ILLEGAL.lastIndex = 0;
       };
       const onCancel = () => done(null);
@@ -739,7 +763,7 @@
     saveSettings();
     state.pdf = null;
     $("#pdfResult").hidden = true;
-    state.job = { stage: "searching", message: "عم جهّز…", finished: false };
+    state.job = { stage: "searching", message: "جارٍ التحضير…", finished: false };
     renderStatus();
     setScanning(true);
     try {
@@ -753,7 +777,7 @@
       state.currentJob = jobId;
       await follow(jobId);
     } catch (err) {
-      state.job = { stage: "error", message: err.message, error: err.message, finished: true };
+      state.job = { stage: "error", message: err.message, error: err.message, info: HomsErrors.infoFromError(err), finished: true };
       renderStatus();
     } finally {
       state.currentJob = null;
@@ -765,7 +789,7 @@
   async function cancelScan() {
     if (!state.currentJob) return;
     $("#cancelBtn").disabled = true;
-    try { await api("POST", `/api/jobs/${state.currentJob}/cancel`); } catch (err) { toast(err.message); }
+    try { await api("POST", `/api/jobs/${state.currentJob}/cancel`); } catch (err) { showError(err); }
     await sleep(800);
     $("#cancelBtn").disabled = false;
   }
@@ -778,7 +802,7 @@
       const data = await api("POST", "/api/pages/rotate", { ids, degrees: 90 });
       state.pages = data.pages;
       renderPages();
-    } catch (err) { toast(err.message); }
+    } catch (err) { showError(err); }
   }
 
   async function deleteSelected() {
@@ -787,14 +811,14 @@
 
   async function clearAll() {
     if (!state.pages.length) return;
-    if (!confirm("تمسح كل الصفحات الممسوحة؟")) return;
+    if (!confirm("هل تريد حذف جميع الصفحات الممسوحة؟")) return;
     try {
       await api("POST", "/api/pages/clear");
       state.deselected.clear();
       state.pdf = null;
       $("#pdfResult").hidden = true;
       await loadPages();
-    } catch (err) { toast(err.message); }
+    } catch (err) { showError(err); }
   }
 
   // -------------------------------------------------------------------- PDF
@@ -819,17 +843,26 @@
     if (!name) return;
     const btn = $("#pdfBtn");
     btn.disabled = true;
-    btn.textContent = "عم يجهّز الملف…";
+    btn.textContent = "جارٍ تجهيز الملف…";
     try {
       const pdf = await buildPdf(ids, name);
       const res = await fetch(pdf.download_url);
-      if (!res.ok) throw new Error("ما قدرت أقرأ ملف الـ PDF.");
+      if (!res.ok) {
+        throw HomsErrors.makeError("تعذّرت قراءة ملف PDF الناتج.", {
+          code: "PDF_READ_FAILED", status: res.status, detail: `GET ${pdf.download_url} → HTTP ${res.status}`,
+        });
+      }
       const base64 = await blobToBase64(await res.blob());
       const sent = sendToHost({ type: "homsscan:pdf", name: pdf.display_name, pages: pdf.pages, size: pdf.size, base64 });
-      if (!sent) throw new Error("ما قدرت أرسل الملف للتطبيق. تأكد إنو عنوان موقعك مضاف بإعدادات الخدمة (الأيقونة جنب الساعة ← الإعدادات).");
+      if (!sent) {
+        throw HomsErrors.makeError(
+          "تعذّر إرسال الملف إلى التطبيق. تأكد من إضافة عنوان موقعك إلى إعدادات الخدمة (الأيقونة بجانب الساعة ← الإعدادات).",
+          { code: "HOST_POSTMESSAGE_FAILED", detail: `hostOrigin=${hostOrigin}; framed=${window.parent !== window}; parent=${PARENT || "-"}` }
+        );
+      }
       btn.textContent = "تم الإرسال ✓";
     } catch (err) {
-      toast(err.message);
+      showError(err);
       btn.textContent = "حفظ وإرفاق";
       renderPages();
     }
@@ -846,9 +879,9 @@
     try {
       const pdf = await buildPdf(ids, name);
       const res = await api("POST", `/api/pdf/${encodeURIComponent(pdf.file)}/desktop`, { name });
-      toast(showPath("انحفظ على سطح المكتب:", res.path), "ok");
+      toast(showPath("تم الحفظ على سطح المكتب:", res.path), "ok");
     } catch (err) {
-      toast(err.message);
+      showError(err);
     } finally {
       renderPages();
     }
@@ -862,7 +895,7 @@
     if (!name) return;
     const btn = $("#pdfBtn");
     btn.disabled = true;
-    btn.textContent = "عم يحوّل…";
+    btn.textContent = "جارٍ التحويل…";
     try {
       const pdf = await buildPdf(ids, name);
       state.pdf = pdf;
@@ -881,7 +914,7 @@
       $("#pdfResult").hidden = false;
       $("#pdfResult").scrollIntoView({ behavior: "smooth", block: "center" });
     } catch (err) {
-      toast(err.message);
+      showError(err);
     } finally {
       btn.textContent = "تحويل إلى PDF";
       renderPages();
@@ -895,10 +928,10 @@
     try {
       const res = await api("POST", `/api/pdf/${encodeURIComponent(state.pdf.file)}/desktop`, { name: state.pdf.display_name });
       const saved = $("#pdfSaved");
-      saved.replaceChildren(showPath("انحفظ على سطح المكتب:", res.path));
+      saved.replaceChildren(showPath("تم الحفظ على سطح المكتب:", res.path));
       saved.hidden = false;
     } catch (err) {
-      toast(err.message);
+      showError(err);
     } finally {
       btn.disabled = false;
     }
@@ -910,13 +943,13 @@
     const btn = $("#diagBtn");
     btn.disabled = true;
     out.hidden = false;
-    out.textContent = "عم دوّر… (ممكن ياخد كم ثانية)";
+    out.textContent = "جارٍ البحث… (قد يستغرق ذلك عدة ثوانٍ)";
     try {
       const host = encodeURIComponent($("#set-host").value.trim());
       const data = await api("GET", `/api/devices?host=${host}`);
       const lines = [];
-      lines.push(data.devices.length ? "الأجهزة اللي انلقت:" : "ما انلقى أي سكانر.");
-      for (const d of data.devices) lines.push(`  • ${d.name}  [${d.kind === "usb" ? "USB" : "شبكة"} / ${d.backend}]`);
+      lines.push(data.devices.length ? "الأجهزة التي تم العثور عليها:" : "لم يتم العثور على أي ماسح ضوئي.");
+      for (const d of data.devices) lines.push(`  • ${d.name}  [${d.kind === "usb" ? "USB" : "الشبكة"} / ${d.backend}]`);
       lines.push("", "طرق الاتصال:");
       for (const b of data.backends) {
         const note = b.reason ? " — " + b.reason : "";
@@ -925,7 +958,8 @@
       if (data.errors.length) lines.push("", "ملاحظات:", ...data.errors.map((e) => "  • " + e));
       out.textContent = lines.join("\n");
     } catch (err) {
-      out.textContent = err.message;
+      out.hidden = true;
+      showError(err);
     } finally {
       btn.disabled = false;
     }
@@ -948,7 +982,7 @@
       } catch (_) { hostOrigin = null; }
     }
     let version = "";
-    try { version = (await api("GET", "/api/health")).version; } catch (_) { /* ignore */ }
+    try { version = (await api("GET", "/api/health")).version; HomsErrors.version = version; } catch (_) { /* ignore */ }
     sendToHost({ type: "homsscan:ready", version });
   }
 
@@ -1000,7 +1034,7 @@
     });
     for (const id of SETTING_IDS) $("#set-" + id).addEventListener("change", saveSettings);
 
-    loadPages().catch((err) => toast(err.message));
+    loadPages().catch((err) => showError(err));
   }
 
   init();

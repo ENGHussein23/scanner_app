@@ -10,18 +10,21 @@ import logging
 import socket
 import threading
 import time
+import traceback
 import webbrowser
 from pathlib import Path
 from urllib.parse import urlparse
 
 from flask import Flask, jsonify, request, send_file, send_from_directory
+from werkzeug.exceptions import HTTPException
 
 from scanner.base import ScanOptions
-from scanner.config import VERSION, Config, ConfigError
-from scanner.i18n import DEFAULT_LANG, LANGUAGES, Msg, from_accept_language, normalize_lang, pages as pages_msg, render as render_msg
+from scanner.config import VERSION, Config
 from scanner.jobs import BusyError, JobManager
 from scanner.manager import ScannerManager, load_backends
 from scanner.store import PageStore, sanitize_filename
+
+log = logging.getLogger(__name__)
 
 BASE_DIR = Path(__file__).resolve().parent
 LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
@@ -46,29 +49,60 @@ def create_app(demo: bool = False, data_dir=None, config: Config | None = None, 
     jobs = JobManager(manager, store)
     app.config.update(store=store, manager=manager, jobs=jobs, demo=demo, scanner_config=config)
 
-    def request_lang() -> str:
-        """Language for this request: X-Lang header, ?lang=, Accept-Language, then the setting."""
-        return (
-            normalize_lang(request.headers.get("X-Lang"))
-            or normalize_lang(request.args.get("lang"))
-            or from_accept_language(request.headers.get("Accept-Language"))
-            or config.effective_language()
-        )
+    def error(message: str, status: int = 400, code: str | None = None, detail: str | None = None, **extra):
+        """JSON error. `error` is the short Arabic message for the user; the other fields
+        (status / code / detail / time / method / path) are for the IT support details box."""
+        return jsonify(
+            error=message,
+            status=status,
+            code=code or f"HTTP_{status}",
+            detail=detail,
+            time=time.strftime("%Y-%m-%d %H:%M:%S"),
+            method=request.method,
+            path=request.path,
+            **extra,
+        ), status
 
-    def error(message, status: int = 400, **extra):
-        """JSON error. `message` is a Msg (translated for this request) or plain text.
-        Msg errors also carry a stable `code` that integrations can rely on."""
-        code = {"code": message.key} if isinstance(message, Msg) else {}
-        return jsonify(error=render_msg(message, request_lang()), **code, **extra), status
+    @app.errorhandler(HTTPException)
+    def http_error(exc: HTTPException):
+        if not request.path.startswith("/api/"):
+            return exc
+        messages = {
+            404: "المسار المطلوب غير موجود.",
+            405: "طريقة الطلب غير مسموح بها.",
+            413: "حجم الطلب كبير جداً.",
+        }
+        status = exc.code or 500
+        return error(messages.get(status, "تعذّر تنفيذ الطلب."), status, detail=f"{exc.name}: {exc.description}")
+
+    @app.errorhandler(Exception)
+    def unexpected_error(exc: Exception):
+        log.exception("unhandled error on %s %s", request.method, request.path)
+        return error(
+            "حدث خطأ داخلي في خدمة المسح الضوئي.",
+            500,
+            code="INTERNAL_ERROR",
+            detail=f"{type(exc).__name__}: {exc}\n{traceback.format_exc()[-1500:]}",
+        )
 
     # ---- protection: this app serves private scans on localhost ---------
     @app.before_request
     def only_local():
         if _hostname(request.host) not in LOCAL_HOSTS:
-            return error("Forbidden", 403)
+            return error(
+                "تم رفض الطلب: عنوان الخدمة غير مسموح به.",
+                403,
+                code="FORBIDDEN_HOST",
+                detail=f"Host header = {request.host}",
+            )
         origin = request.headers.get("Origin")
         if origin and urlparse(origin).hostname not in LOCAL_HOSTS:
-            return error("Forbidden", 403)
+            return error(
+                "تم رفض الطلب: مصدر الطلب غير مسموح به.",
+                403,
+                code="FORBIDDEN_ORIGIN",
+                detail=f"Origin header = {origin}",
+            )
 
     @app.after_request
     def add_headers(resp):
@@ -94,7 +128,12 @@ def create_app(demo: bool = False, data_dir=None, config: Config | None = None, 
     @app.get("/settings")
     def settings_page():
         if _is_framed():
-            return error("Forbidden", 403)
+            return error(
+                "لا يمكن عرض صفحة الإعدادات داخل إطار.",
+                403,
+                code="FORBIDDEN_FRAMED",
+                detail="Sec-Fetch-Dest = " + request.headers.get("Sec-Fetch-Dest", ""),
+            )
         return send_from_directory(app.static_folder, "settings.html")
 
     # ---- service status / embedding ----------------------------------------
@@ -108,8 +147,7 @@ def create_app(demo: bool = False, data_dir=None, config: Config | None = None, 
     @app.get("/api/config")
     def api_config():
         """What the scan page needs: the default scan options."""
-        return jsonify(defaults=config.to_json()["defaults"], language=config.language,
-                       languages=LANGUAGES, default_language=DEFAULT_LANG)
+        return jsonify(defaults=config.to_json()["defaults"])
 
     @app.get("/api/embed/check")
     def api_embed_check():
@@ -118,21 +156,29 @@ def create_app(demo: bool = False, data_dir=None, config: Config | None = None, 
     @app.get("/api/settings")
     def api_settings_get():
         if _is_framed():
-            return error("Forbidden", 403)
+            return error(
+                "لا يمكن عرض صفحة الإعدادات داخل إطار.",
+                403,
+                code="FORBIDDEN_FRAMED",
+                detail="Sec-Fetch-Dest = " + request.headers.get("Sec-Fetch-Dest", ""),
+            )
         return jsonify(config.to_json())
 
     @app.post("/api/settings")
     def api_settings_set():
         if _is_framed():
-            return error("Forbidden", 403)
+            return error(
+                "لا يمكن عرض صفحة الإعدادات داخل إطار.",
+                403,
+                code="FORBIDDEN_FRAMED",
+                detail="Sec-Fetch-Dest = " + request.headers.get("Sec-Fetch-Dest", ""),
+            )
         body = request.get_json(silent=True)
         old_port = config.port
         try:
             config.update(body)
-        except ConfigError as exc:
-            return error(exc.msg)
         except ValueError as exc:
-            return error(str(exc))
+            return error(str(exc), 400, code="INVALID_SETTINGS", detail=str(exc))
         hook = app.config.get("on_settings_changed")
         if hook:
             hook(config)
@@ -142,18 +188,18 @@ def create_app(demo: bool = False, data_dir=None, config: Config | None = None, 
     @app.get("/api/devices")
     def api_devices():
         if jobs.active():
-            return error(Msg("err.busy"), 409)
+            return error("توجد عملية مسح قيد التنفيذ حالياً.", 409, code="SCAN_IN_PROGRESS", job_id=jobs.active().id)
         host = (request.args.get("host") or "").strip()[:100] or None
-        return jsonify(manager.diagnose(host, request_lang()))
+        return jsonify(manager.diagnose(host))
 
     @app.get("/api/scanners")
     def api_scanners():
         """All scanners found (USB + network) so the user can pick one before scanning."""
         if jobs.active():
-            return error(Msg("err.busy"), 409)
+            return error("توجد عملية مسح قيد التنفيذ حالياً.", 409, code="SCAN_IN_PROGRESS", job_id=jobs.active().id)
         host = (request.args.get("host") or "").strip()[:100] or None
         devices, errors = manager.list_devices(host, threading.Event())
-        return jsonify(devices=[d.to_json(request_lang()) for d in devices], errors=errors)
+        return jsonify(devices=[d.to_json() for d in devices], errors=errors)
 
     @app.post("/api/scan")
     def api_scan():
@@ -169,29 +215,34 @@ def create_app(demo: bool = False, data_dir=None, config: Config | None = None, 
         duplex = body.get("duplex", False)
         device = body.get("device") or None
         if dpi not in DPI_CHOICES or color not in COLORS or source not in SOURCES or mode not in MODES:
-            return error(Msg("err.settings_invalid"))
+            return error(
+                "إعدادات المسح غير صحيحة.",
+                400,
+                code="INVALID_SCAN_SETTINGS",
+                detail=f"dpi={body.get('dpi')!r}, color={color!r}, source={source!r}, mode={mode!r}",
+            )
         if not isinstance(duplex, bool) or (device is not None and (not isinstance(device, str) or len(device) > 80)):
-            return error(Msg("err.settings_invalid"))
+            return error("إعدادات المسح غير صحيحة.", 400, code="INVALID_SCAN_SETTINGS", detail="duplex/device has an invalid type or length")
         if duplex and source != "feeder":
-            return error(Msg("err.duplex_needs_feeder"))
+            return error("المسح على الوجهين يتطلب استخدام وحدة التغذية التلقائية.", 400, code="DUPLEX_NEEDS_FEEDER")
         try:
             job = jobs.start(ScanOptions(dpi=dpi, color=color, source=source, duplex=duplex), mode, host, device)
         except BusyError as exc:
-            return error(Msg("err.busy"), 409, job_id=exc.job_id)
+            return error("توجد عملية مسح قيد التنفيذ حالياً.", 409, code="SCAN_IN_PROGRESS", job_id=exc.job_id)
         return jsonify(job_id=job.id), 202
 
     @app.get("/api/jobs/<job_id>")
     def api_job(job_id):
         job = jobs.get(job_id)
         if job is None:
-            return error(Msg("err.job_missing"), 404)
-        return jsonify(job.to_json(request_lang()))
+            return error("مهمة المسح غير موجودة.", 404, code="JOB_NOT_FOUND", detail=f"job_id={job_id}")
+        return jsonify(job.to_json())
 
     @app.post("/api/jobs/<job_id>/cancel")
     def api_cancel(job_id):
         job = jobs.get(job_id)
         if job is None:
-            return error(Msg("err.job_missing"), 404)
+            return error("مهمة المسح غير موجودة.", 404, code="JOB_NOT_FOUND", detail=f"job_id={job_id}")
         job.cancel.set()
         return jsonify(ok=True)
 
@@ -203,7 +254,7 @@ def create_app(demo: bool = False, data_dir=None, config: Config | None = None, 
     def _image(pid, thumb):
         path = store.image_path(pid, thumb)
         if path is None:
-            return error(Msg("err.page_missing"), 404)
+            return error("الصفحة المطلوبة غير موجودة.", 404, code="PAGE_NOT_FOUND", detail=f"page_id={pid}")
         return send_file(path, mimetype="image/jpeg", max_age=3600)
 
     @app.get("/api/pages/<pid>/image")
@@ -225,7 +276,7 @@ def create_app(demo: bool = False, data_dir=None, config: Config | None = None, 
         body = request.get_json(silent=True) or {}
         ids = _ids(body)
         if ids is None or body.get("degrees") not in (90, -90, 180):
-            return error(Msg("err.bad_request"))
+            return error("الطلب غير صالح.", 400, code="INVALID_REQUEST", detail="ids/degrees missing or malformed")
         store.rotate(ids, body["degrees"])
         return jsonify(pages=[p.to_json() for p in store.list()])
 
@@ -233,7 +284,7 @@ def create_app(demo: bool = False, data_dir=None, config: Config | None = None, 
     def api_delete():
         ids = _ids(request.get_json(silent=True) or {})
         if ids is None:
-            return error(Msg("err.bad_request"))
+            return error("الطلب غير صالح.", 400, code="INVALID_REQUEST", detail="ids/degrees missing or malformed")
         store.delete(ids)
         return jsonify(pages=[p.to_json() for p in store.list()])
 
@@ -241,16 +292,16 @@ def create_app(demo: bool = False, data_dir=None, config: Config | None = None, 
     def api_reorder():
         ids = _ids(request.get_json(silent=True) or {})
         if ids is None:
-            return error(Msg("err.bad_request"))
+            return error("الطلب غير صالح.", 400, code="INVALID_REQUEST", detail="ids/degrees missing or malformed")
         store.reorder(ids)
         return jsonify(pages=[p.to_json() for p in store.list()])
 
     @app.post("/api/pages/trash")
     def api_trash():
-        """Delete pages but keep them for a minute so Undo works."""
+        """Delete pages but keep them for a minute so «تراجع» (undo) works."""
         ids = _ids(request.get_json(silent=True) or {})
         if ids is None:
-            return error(Msg("err.bad_request"))
+            return error("الطلب غير صالح.", 400, code="INVALID_REQUEST", detail="ids/degrees missing or malformed")
         store.trash(ids)
         return jsonify(pages=[p.to_json() for p in store.list()])
 
@@ -258,14 +309,14 @@ def create_app(demo: bool = False, data_dir=None, config: Config | None = None, 
     def api_restore():
         ids = _ids(request.get_json(silent=True) or {})
         if ids is None:
-            return error(Msg("err.bad_request"))
+            return error("الطلب غير صالح.", 400, code="INVALID_REQUEST", detail="ids/degrees missing or malformed")
         store.restore(ids)
         return jsonify(pages=[p.to_json() for p in store.list()])
 
     @app.post("/api/pages/clear")
     def api_clear():
         if jobs.active():
-            return error(Msg("err.wait_scan"), 409)
+            return error("انتظر حتى تنتهي عملية المسح الجارية.", 409, code="SCAN_IN_PROGRESS")
         store.clear()
         return jsonify(pages=[])
 
@@ -275,11 +326,11 @@ def create_app(demo: bool = False, data_dir=None, config: Config | None = None, 
         body = request.get_json(silent=True) or {}
         ids = _ids(body)
         if not ids:
-            return error(Msg("err.pick_page"))
+            return error("اختر صفحة واحدة على الأقل.", 400, code="NO_PAGES_SELECTED")
         try:
             name, count = store.build_pdf(ids)
         except ValueError:
-            return error(Msg("err.pages_gone"))
+            return error("الصفحات المحددة لم تعد موجودة.", 400, code="PAGES_GONE", detail="store.build_pdf raised ValueError")
         size = store.pdf_path(name).stat().st_size
         # What the user typed (cleaned). The internal file name stays scan_<time>.pdf.
         display = sanitize_filename(body.get("name"), default=name)
@@ -292,7 +343,7 @@ def create_app(demo: bool = False, data_dir=None, config: Config | None = None, 
     def api_pdf_download(name):
         path = store.pdf_path(name)
         if path is None:
-            return error(Msg("err.file_missing"), 404)
+            return error("الملف المطلوب غير موجود.", 404, code="FILE_NOT_FOUND", detail=f"name={name}")
         download_name = sanitize_filename(request.args.get("name"), default=name) if request.args.get("name") else name
         return send_file(path, mimetype="application/pdf", as_attachment=True, download_name=download_name)
 
@@ -300,12 +351,12 @@ def create_app(demo: bool = False, data_dir=None, config: Config | None = None, 
     def api_pdf_desktop(name):
         path = store.pdf_path(name)
         if path is None:
-            return error(Msg("err.file_missing"), 404)
+            return error("الملف المطلوب غير موجود.", 404, code="FILE_NOT_FOUND", detail=f"name={name}")
         wanted = (request.get_json(silent=True) or {}).get("name")
         try:
             dest = store.save_to_desktop(path, wanted if isinstance(wanted, str) else None)
         except OSError as exc:
-            return error(Msg("err.desktop_save", reason=exc), 500)
+            return error("تعذّر حفظ الملف على سطح المكتب.", 500, code="DESKTOP_SAVE_FAILED", detail=f"{type(exc).__name__}: {exc}")
         return jsonify(path=str(dest))
 
     return app
